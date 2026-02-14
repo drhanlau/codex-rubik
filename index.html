@@ -50,6 +50,72 @@
         backdrop-filter: blur(8px);
       }
 
+      #logPanel {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        z-index: 10;
+        width: min(32vw, 320px);
+        height: min(calc(100vh - 24px), 560px);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        background: var(--panel-bg);
+        border: 1px solid var(--panel-border);
+        border-radius: 12px;
+        backdrop-filter: blur(8px);
+      }
+
+      .panel-title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      #logList {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        overflow-y: auto;
+        flex: 1;
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+      }
+
+      .log-item {
+        display: grid;
+        grid-template-columns: auto auto 1fr;
+        gap: 8px;
+        align-items: center;
+        padding: 7px 0;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 12px;
+      }
+
+      .log-index {
+        color: var(--muted);
+        min-width: 28px;
+      }
+
+      .log-move {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        color: var(--text);
+      }
+
+      .log-source {
+        justify-self: end;
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      #logEmpty {
+        margin: 8px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
       .row {
         display: flex;
         flex-wrap: wrap;
@@ -105,7 +171,7 @@
 
       #hint {
         position: absolute;
-        right: 12px;
+        left: 12px;
         bottom: 12px;
         z-index: 10;
         max-width: 320px;
@@ -133,6 +199,21 @@
 
         .label {
           min-width: 68px;
+        }
+      }
+
+      @media (max-width: 980px) {
+        #logPanel {
+          top: auto;
+          right: 12px;
+          left: 12px;
+          bottom: 12px;
+          width: auto;
+          height: min(34vh, 240px);
+        }
+
+        #hint {
+          display: none;
         }
       }
     </style>
@@ -168,8 +249,15 @@
 
         <div class="row">
           <button id="scramble" class="primary">Scramble</button>
+          <button id="solve">Auto Solve</button>
           <button id="reset">Reset</button>
         </div>
+      </div>
+
+      <div id="logPanel">
+        <h2 class="panel-title">Move Log</h2>
+        <ul id="logList"></ul>
+        <p id="logEmpty">No moves yet. Press Scramble to begin logging.</p>
       </div>
 
       <div id="hint">
@@ -217,7 +305,10 @@
       const rotateNegBtn = document.getElementById("rotateNeg");
       const rotatePosBtn = document.getElementById("rotatePos");
       const scrambleBtn = document.getElementById("scramble");
+      const solveBtn = document.getElementById("solve");
       const resetBtn = document.getElementById("reset");
+      const logListEl = document.getElementById("logList");
+      const logEmptyEl = document.getElementById("logEmpty");
 
       const scene = new THREE.Scene();
       scene.background = null;
@@ -256,7 +347,10 @@
       let moveCount = 0;
       let busy = false;
       let scrambling = false;
+      let solving = false;
       let countingEnabled = false;
+      let moveLogCount = 0;
+      let moveHistory = [];
 
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
@@ -303,9 +397,35 @@
         statusEl.textContent = message;
       }
 
+      function formatMove(axis, layer, dir) {
+        const signedLayer = layer > 0 ? `+${layer}` : String(layer);
+        const turn = dir > 0 ? "+90" : "-90";
+        return `${axis.toUpperCase()}${signedLayer} ${turn}`;
+      }
+
+      function appendMoveLog(axis, layer, dir, source) {
+        moveLogCount += 1;
+        const item = document.createElement("li");
+        item.className = "log-item";
+        item.innerHTML = `
+          <span class="log-index">#${moveLogCount}</span>
+          <span class="log-move">${formatMove(axis, layer, dir)}</span>
+          <span class="log-source">${source}</span>
+        `;
+        logListEl.appendChild(item);
+        logListEl.scrollTop = logListEl.scrollHeight;
+        logEmptyEl.style.display = "none";
+      }
+
+      function clearMoveLog() {
+        moveLogCount = 0;
+        logListEl.replaceChildren();
+        logEmptyEl.style.display = "block";
+      }
+
       function syncControlState() {
-        const disabled = busy || scrambling;
-        [rotateNegBtn, rotatePosBtn, scrambleBtn, resetBtn, ...axisButtons, ...layerButtons].forEach((el) => {
+        const disabled = busy || scrambling || solving;
+        [rotateNegBtn, rotatePosBtn, scrambleBtn, solveBtn, resetBtn, ...axisButtons, ...layerButtons].forEach((el) => {
           el.disabled = disabled;
         });
       }
@@ -478,7 +598,7 @@
           return false;
         }
 
-        const { countMove = true, duration = 220 } = options;
+        const { countMove = true, duration = 220, source = "Manual", logMove = true, recordHistory = true } = options;
         const layerCubies = cubies.filter((cubie) => cubie.userData.coord[axis] === layer);
         if (layerCubies.length === 0) {
           return false;
@@ -489,12 +609,19 @@
         await animateLayerTurn(layerCubies, axis, dir, duration);
         updateLogicalStateForMove(layerCubies, axis, dir);
         highlightLayer();
+        if (recordHistory) {
+          moveHistory.push({ axis, layer, dir });
+        }
+        if (logMove) {
+          appendMoveLog(axis, layer, dir, source);
+        }
 
         if (countMove && countingEnabled) {
           moveCount += 1;
           updateMoveCount();
           if (isSolved()) {
             countingEnabled = false;
+            moveHistory = [];
             setStatus(`Solved in ${moveCount} move${moveCount === 1 ? "" : "s"}.`);
           }
         }
@@ -528,9 +655,15 @@
         return moves;
       }
 
-      function resetCube({ resetCounter = true } = {}) {
+      function resetCube({ resetCounter = true, clearLog = true, clearHistory = true } = {}) {
         createSolvedCube();
         updateSelection("y", 1);
+        if (clearHistory) {
+          moveHistory = [];
+        }
+        if (clearLog) {
+          clearMoveLog();
+        }
         if (resetCounter) {
           moveCount = 0;
           countingEnabled = false;
@@ -540,13 +673,13 @@
       }
 
       async function scrambleCube() {
-        if (busy || scrambling) {
+        if (busy || scrambling || solving) {
           return;
         }
 
         scrambling = true;
         syncControlState();
-        resetCube({ resetCounter: false });
+        resetCube({ resetCounter: false, clearLog: true });
         moveCount = 0;
         countingEnabled = false;
         updateMoveCount();
@@ -555,7 +688,11 @@
         try {
           const moves = randomScramble(26);
           for (const move of moves) {
-            await performMove(move.axis, move.layer, move.dir, { countMove: false, duration: 95 });
+            await performMove(move.axis, move.layer, move.dir, {
+              countMove: false,
+              duration: 95,
+              source: "Scramble",
+            });
           }
         } finally {
           scrambling = false;
@@ -564,6 +701,56 @@
 
         countingEnabled = true;
         setStatus("Scrambled. Solve the cube.");
+      }
+
+      async function autoSolveCube() {
+        if (busy || scrambling || solving) {
+          return;
+        }
+
+        if (isSolved()) {
+          setStatus("Cube is already solved.");
+          return;
+        }
+
+        if (moveHistory.length === 0) {
+          setStatus("No tracked moves to reverse.");
+          return;
+        }
+
+        const wasCounting = countingEnabled;
+        const solutionMoves = moveHistory
+          .slice()
+          .reverse()
+          .map((move) => ({ axis: move.axis, layer: move.layer, dir: -move.dir }));
+
+        solving = true;
+        syncControlState();
+        setStatus(`Auto-solving in ${solutionMoves.length} step${solutionMoves.length === 1 ? "" : "s"}...`);
+
+        try {
+          for (const move of solutionMoves) {
+            await performMove(move.axis, move.layer, move.dir, {
+              duration: 140,
+              countMove: wasCounting,
+              source: "Auto Solve",
+              recordHistory: false,
+            });
+          }
+        } finally {
+          solving = false;
+          syncControlState();
+        }
+
+        if (isSolved()) {
+          moveHistory = [];
+          countingEnabled = false;
+          if (!wasCounting) {
+            setStatus("Cube solved.");
+          }
+        } else {
+          setStatus("Auto-solve stopped before completion.");
+        }
       }
 
       function pickLayerFromPointer(event) {
@@ -595,7 +782,7 @@
 
       axisButtons.forEach((btn) => {
         btn.addEventListener("click", () => {
-          if (!busy) {
+          if (!busy && !scrambling && !solving) {
             updateSelection(btn.dataset.axis, selectedLayer);
           }
         });
@@ -603,21 +790,21 @@
 
       layerButtons.forEach((btn) => {
         btn.addEventListener("click", () => {
-          if (!busy) {
+          if (!busy && !scrambling && !solving) {
             updateSelection(selectedAxis, Number(btn.dataset.layer));
           }
         });
       });
 
       rotateNegBtn.addEventListener("click", async () => {
-        const moved = await performMove(selectedAxis, selectedLayer, -1, { countMove: true, duration: 220 });
+        const moved = await performMove(selectedAxis, selectedLayer, -1, { countMove: true, duration: 220, source: "UI" });
         if (moved && countingEnabled) {
           setStatus("Solving...");
         }
       });
 
       rotatePosBtn.addEventListener("click", async () => {
-        const moved = await performMove(selectedAxis, selectedLayer, 1, { countMove: true, duration: 220 });
+        const moved = await performMove(selectedAxis, selectedLayer, 1, { countMove: true, duration: 220, source: "UI" });
         if (moved && countingEnabled) {
           setStatus("Solving...");
         }
@@ -627,8 +814,12 @@
         scrambleCube();
       });
 
+      solveBtn.addEventListener("click", () => {
+        autoSolveCube();
+      });
+
       resetBtn.addEventListener("click", () => {
-        if (!busy && !scrambling) {
+        if (!busy && !scrambling && !solving) {
           resetCube({ resetCounter: true });
         }
       });
@@ -642,7 +833,7 @@
       });
 
       renderer.domElement.addEventListener("pointerup", (event) => {
-        if (!pointerDown || pointerDown.id !== event.pointerId || busy) {
+        if (!pointerDown || pointerDown.id !== event.pointerId || busy || scrambling || solving) {
           pointerDown = null;
           return;
         }
@@ -657,19 +848,19 @@
       });
 
       window.addEventListener("keydown", async (event) => {
-        if (busy) {
+        if (busy || scrambling || solving) {
           return;
         }
 
         if (event.key === "[") {
-          const moved = await performMove(selectedAxis, selectedLayer, -1);
+          const moved = await performMove(selectedAxis, selectedLayer, -1, { source: "Keyboard" });
           if (moved && countingEnabled) {
             setStatus("Solving...");
           }
         }
 
         if (event.key === "]") {
-          const moved = await performMove(selectedAxis, selectedLayer, 1);
+          const moved = await performMove(selectedAxis, selectedLayer, 1, { source: "Keyboard" });
           if (moved && countingEnabled) {
             setStatus("Solving...");
           }
